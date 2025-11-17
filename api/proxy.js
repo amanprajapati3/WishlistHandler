@@ -1,34 +1,38 @@
-// api/wishlist.js (Vercel serverless function)
+// api/wishlist.js (Vercel Serverless)
 export default async function handler(req, res) {
-  // Allowed origin (exact match) - set this in Vercel env vars
-  const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || 'https://truebrandsindia.com';
+  // Config
+  const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
+  const CLIENT_TOKEN = process.env.CLIENT_TOKEN || '';
+  const WISHLIST_SECRET = process.env.WISHLIST_SECRET || '';
+  const APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 
-  // Get the Origin header from the incoming request (may be undefined in curl)
   const origin = req.headers.origin || '';
 
-  // Simple origin check: allow if ALLOWED_ORIGIN is '*' or matches exactly
+  // Choose allowed origin to return in header (echoing origin is safest)
   const allowAll = ALLOWED_ORIGIN === '*';
   const originAllowed = allowAll || origin === ALLOWED_ORIGIN;
 
-  // Always set Vary so caches know responses vary by Origin
+  // Always set Vary header so caches are correct
   res.setHeader('Vary', 'Origin');
 
-  // If origin is allowed, set CORS headers echoing the origin (preferred)
+  // Set CORS headers for every response (important!)
+  // Note: echo origin when not using '*', because wildcard and credentials can't be combined.
   if (originAllowed) {
     res.setHeader('Access-Control-Allow-Origin', allowAll ? '*' : origin);
-    // Allow the headers your client uses (add more if needed)
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    // If you intend to send credentials (cookies/auth), set below (and enable credentials on fetch)
-    // res.setHeader('Access-Control-Allow-Credentials', 'true');
   } else {
-    // Not allowing this origin: for preflight respond nonetheless (so browser sees CORS failure)
+    // still respond with something — browser will block if origin not allowed
     res.setHeader('Access-Control-Allow-Origin', 'null');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   }
+  // Allow headers used by client; include any custom header used
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  // If you want to allow cookies/auth, enable this and send credentials: 'include' from client
+  // res.setHeader('Access-Control-Allow-Credentials', 'true');
 
-  // Handle preflight
+  // Debug log to Vercel logs — remove in production
+  console.log('wishlist handler origin:', origin, 'allowed:', originAllowed);
+
+  // Preflight
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }
@@ -37,31 +41,29 @@ export default async function handler(req, res) {
     return res.status(405).json({ status: 'error', message: 'Method not allowed' });
   }
 
-  // If origin is not allowed, reject the request explicitly
   if (!originAllowed) {
-    return res.status(403).json({ status: 'forbidden', message: 'Origin not allowed', origin: origin });
+    return res.status(403).json({ status: 'forbidden', message: 'Origin not allowed', origin });
   }
 
   try {
-    // Parse JSON body (Vercel parses for us when content-type is application/json)
-    const payload = req.body && typeof req.body === 'object' ? req.body : JSON.parse(req.body || '{}');
+    const payload = req.body && typeof req.body === 'object'
+      ? req.body
+      : JSON.parse(req.body || '{}');
 
-    // Validate client token
     const clientToken = payload && payload._token;
-    if (!clientToken || clientToken !== process.env.CLIENT_TOKEN) {
+    if (!clientToken || clientToken !== CLIENT_TOKEN) {
       return res.status(401).json({ status: 'unauthorized', message: 'invalid client token' });
     }
 
-    // Forward payload to Apps Script but replace _token with server secret
-    const forwardPayload = { ...payload, _token: process.env.WISHLIST_SECRET || '' };
+    // Replace token before forwarding
+    const forwardPayload = { ...payload, _token: WISHLIST_SECRET };
 
-    const appsScriptUrl = process.env.APPS_SCRIPT_URL;
-    if (!appsScriptUrl) {
+    if (!APPS_SCRIPT_URL) {
       return res.status(500).json({ status: 'error', message: 'APPS_SCRIPT_URL not configured' });
     }
 
-    // Forward to Apps Script (server-side fetch avoids browser CORS issues to Apps Script)
-    const fetchRes = await fetch(appsScriptUrl, {
+    // Server-to-server forward to Apps Script
+    const fetchRes = await fetch(APPS_SCRIPT_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(forwardPayload),
@@ -71,7 +73,6 @@ export default async function handler(req, res) {
     let json;
     try { json = JSON.parse(text); } catch (e) { json = { raw: text }; }
 
-    // Respond back to client
     return res.status(200).json({ status: 'proxied', appsScriptStatus: json });
   } catch (err) {
     console.error('Vercel wishlist error', err);
